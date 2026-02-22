@@ -1,0 +1,199 @@
+================================================================================
+TEMPORAL DATA GAP ANALYSIS - DATABASE ISSUES
+================================================================================
+Generated: 2026-02-21
+Project: enterprise-data-solution
+Output file: temporal_issues.txt
+
+Scope:
+- Temporal gaps between source data, processing pipeline, and database schema.
+- Focus on database analytics readiness (not model accuracy testing).
+
+Method:
+- Reviewed `schema.sql` table design.
+- Reviewed GTFS handling in `process_data.py`.
+- Profiled key GTFS files directly.
+- Cross-checked temporal coverage findings in `output/temporal_gap_analysis_report.md`.
+
+
+1) EVIDENCE SNAPSHOT
+================================================================================
+GTFS (direct profile from Data/Transit Information):
+- stop_times rows: 1,677,484
+- timepoint=1 rows: 264,598 (15.77%)
+- arrival_time range: 02:32:00 to 26:34:00
+- rows with arrival hour >= 24: 32,252 (1.92%)
+- feed window: 2026-02-14 to 2026-06-12
+- expanded distinct service dates (calendar + exceptions): 49
+- expanded stop-event footprint: 15,712,669 rows
+
+Weather (mn_ghcn_daily quick profile):
+- station files: 2,675
+- date range: 1877-08-05 to 2026-02-19
+
+Cross-domain windows (from prior temporal report):
+- LAUS monthly periods: Nov-24 to Dec-25 p
+- Ridership monthly estimates: 9/2024 to 12/2025
+- Ridership annual columns: 2002 to 2025
+
+Schema temporal columns currently present:
+- `network_roundabouts.year_opened`
+- `facilities.created_at`
+- `simulation_results.simulation_date`
+- `simulation_results.created_at`
+
+This means most core operational tables have no conformed valid-time fields.
+
+
+2) CRITICAL GAPS
+================================================================================
+G1. GTFS event time is dropped before persistence (Critical)
+Evidence:
+- `process_data.py:356` reads GTFS tables.
+- `process_data.py:386` writes only `metro_transit_stops.shp` (stop geometry).
+- `timepoint` is present in `Data/Transit Information/stop_times.txt` but is not
+  persisted in schema tables.
+
+Impact:
+- No date/time-level transit fact table in database.
+- Cannot analyze service behavior by day, hour, or checkpoint (`timepoint`).
+- Cannot reliably join transit operations to weather or simulation clocks.
+
+G2. No service-date bridge table (Critical)
+Evidence:
+- Calendar logic exists in source (`calendar.txt`, `calendar_dates.txt`) but no
+  table in `schema.sql` stores resolved service dates.
+
+Impact:
+- Every temporal GTFS query requires custom date expansion logic.
+- High risk of inconsistent results across notebooks/jobs.
+
+G3. Time normalization gap for GTFS clock values >= 24:00:00 (Critical)
+Evidence:
+- 32,252 stop-time rows use hour >= 24.
+
+Impact:
+- Naive parsers misplace trips on wrong day.
+- Distorts first/last trip, peak window, and day-over-day metrics.
+
+
+3) HIGH-SEVERITY GAPS
+================================================================================
+G4. Cross-dataset time windows are misaligned (High)
+Evidence:
+- GTFS starts 2026-02-14.
+- LAUS and monthly ridership currently end in 2025.
+- Weather overlap with GTFS exists only through 2026-02-19 (6-day overlap).
+
+Impact:
+- Multi-source dashboards can silently produce null joins.
+- 2026 operational comparisons against economics/ridership are incomplete.
+
+G5. Schema lacks conformed temporal dimensions (High)
+Evidence:
+- No `dim_date`, `dim_time`, `dim_month`, or dataset freshness table in
+  `schema.sql`.
+- Only simulation tables contain explicit event date/timestamp fields.
+
+Impact:
+- No consistent temporal join keys across domains.
+- Hard to support daily, monthly, and annual analytics in one model.
+
+G6. Documentation-to-artifact temporal drift (High)
+Evidence:
+- `process_data.py:434` reports temporal GTFS model context.
+- Persisted artifacts remain stop geometry only, without stop-event fact storage.
+
+Impact:
+- Consumers may assume temporal detail exists when it does not.
+- Governance and reproducibility risk.
+
+
+4) MEDIUM-SEVERITY GAPS
+================================================================================
+G7. Sentinel date contamination in road temporal fields (Medium)
+Evidence (from `output/temporal_gap_analysis_report.md`):
+- `EFF_DATE=1900-01-01` in 36,770 rows.
+- `RET_DATE=1900-01-01` in 30,399 rows.
+
+Impact:
+- Invalid lifecycle chronology if sentinel values are treated as real dates.
+
+G8. Partial temporal completeness in structure layers (Medium)
+Evidence:
+- `mn_roundabouts.shp` has `YEAR_OPENE` null in 89 of 583 rows.
+
+Impact:
+- Trend analysis by opening year is biased unless null handling is explicit.
+
+
+5) DATABASE-CENTRIC REMEDIATION PLAN
+================================================================================
+Phase 1: Temporal backbone (Immediate)
+1. Add `dim_date` and `dim_time` tables.
+2. Add `dataset_asof` table with:
+   - dataset_name
+   - as_of_date
+   - coverage_start
+   - coverage_end
+   - load_timestamp
+   - source_version
+3. Define standard timezone and day-offset policy for GTFS times.
+
+Phase 2: Persist GTFS event facts (Immediate)
+1. Create `bridge_gtfs_service_date(service_id, service_date, feed_version)`.
+2. Create `fact_gtfs_stop_event` with:
+   - trip_id, stop_id, stop_sequence
+   - service_date
+   - arrival_time, departure_time
+   - day_offset
+   - timepoint
+   - load_timestamp
+3. Keep `network_transit_stops` as a spatial dimension keyed by `stop_id`.
+
+Phase 3: Harmonize multi-grain analytics (Near term)
+1. Add period fields for monthly/annual sources:
+   - period_start_date
+   - period_end_date
+   - grain
+2. Add compatibility views for daily, monthly, annual aggregation.
+
+Phase 4: Quality controls (Near term)
+1. Enforce QA checks in pipeline:
+   - reject or flag unresolved service_date mappings
+   - normalize HH>=24 with explicit day_offset
+   - convert sentinel dates (1900-01-01) to NULL + quality flag
+2. Add temporal completeness tests to report generation.
+
+
+6) ACCEPTANCE CRITERIA
+================================================================================
+The temporal model is considered fixed when:
+1. `timepoint` is queryable by `service_date` and `stop_id`.
+2. GTFS events are materialized at stop-event grain in database tables.
+3. HH>=24 values are normalized with day offsets.
+4. Sentinel date usage is flagged and excluded from valid-time analytics.
+5. Every major dataset has explicit coverage_start/coverage_end metadata.
+
+
+7) SOURCE REFERENCES
+================================================================================
+- `schema.sql:137` (`network_transit_stops` table definition)
+- `schema.sql:346` (`simulation_results` table)
+- `schema.sql:352` (`simulation_date`)
+- `schema.sql:364` (`created_at`)
+- `process_data.py:356` (`process_gtfs`)
+- `process_data.py:386` (stops shapefile write)
+- `process_data.py:434` (temporal wording in generated report)
+- `Data/Transit Information/stop_times.txt:1`
+- `Data/Transit Information/calendar.txt:1`
+- `Data/Transit Information/feed_info.txt:1`
+- `output/temporal_gap_analysis_report.md:47`
+- `output/temporal_gap_analysis_report.md:55`
+- `output/temporal_gap_analysis_report.md:62`
+- `output/temporal_gap_analysis_report.md:69`
+- `output/temporal_gap_analysis_report.md:90`
+
+================================================================================
+END
+================================================================================

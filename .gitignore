@@ -1,0 +1,30 @@
+node_modules/
+venv/
+.venv/
+
+# Next.js build output
+frontend/.next/
+frontend/out/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Raw data directory (large binary/data files not suitable for git)
+Data/
+
+# Large generated output files
+output/gtfs_stop_events.csv
+output/metro_major_roads.dbf
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,689 @@
+================================================================================
+ENTERPRISE DATA SOLUTION - ANALYTICS REPORT (SCHEMA UPDATE EDITION)
+================================================================================
+Generated: 2026-02-21
+Source of truth: schema.sql (PostgreSQL 17 + PostGIS 3.6 + pgRouting 4.0)
+Database: foodaccess
+Coordinate system: EPSG:26915 (NAD83 / UTM Zone 15N)
+
+
+1. REPORT PURPOSE
+================================================================================
+This report documents the current database schema after recent modeling updates.
+It focuses on:
+- What changed in the schema design and why it matters analytically.
+- Field-by-field explanation of every table and view column.
+- How each field supports spatial analytics, equity analysis, and simulation.
+
+Scope note:
+- This report is based on the active DDL in schema.sql.
+- It is a schema-level report, not a row-level quality or model performance audit.
+
+
+2. SCHEMA UPDATE SUMMARY
+================================================================================
+The current schema revision introduces a complete analytics stack with five layers:
+
+1) Geographic reference layer
+- County, tract, and block-group geographies are explicitly modeled.
+- Health and built-environment indicators are attached at different geographic
+  resolutions for multi-scale analysis.
+
+2) Transportation and barrier network layer
+- Road network, transit stops, medians, and roundabouts are stored as first-
+  class spatial tables.
+- Road segments include source/target topology columns to support pgRouting.
+
+3) Socioeconomic modeling layer
+- A dedicated socioeconomic_data table centralizes demographic and affordability
+  signals and adds a generated composite metric (need_score).
+
+4) Simulation layer
+- Facilities, synthetic agents, accessibility matrix, and simulation outputs are
+  modeled directly in the warehouse schema for scenario analytics.
+- Accessibility matrix includes generated delivery-need logic.
+
+5) Analysis views
+- Two pre-joined views provide reusable county and transit-access rollups.
+
+Important schema patterns added/standardized:
+- Generated stored columns:
+  - socioeconomic_data.need_score
+  - accessibility_matrix.requires_delivery
+- Enumerated behavior constraints:
+  - facilities.facility_type, facilities.status
+  - synthetic_agents.mobility_type
+- Spatial indexing strategy:
+  - GIST indexes on all geometry-heavy operational tables
+- Domain join keys:
+  - county_fips, tract_fips, bg_fips, geoid, run_id
+
+
+3. TABLE-BY-TABLE DATA DICTIONARY
+================================================================================
+
+3.1 geo_counties
+--------------------------------------------------------------------------------
+Purpose:
+- Canonical Minnesota county polygon layer.
+- Anchor table for county-level aggregation and administrative rollups.
+
+Grain:
+- One row per county (county_fips).
+
+Columns:
+- county_fips (VARCHAR(5), PK): 5-digit county GEOID. Core county join key
+  across geographic, labor, and county-level summary outputs.
+- state_fips (VARCHAR(2), default '27'): 2-digit state code. Useful for
+  regional expansion beyond Minnesota while preserving current defaults.
+- county_name (VARCHAR(50)): Human-readable county label used in reporting,
+  map legends, and user-facing analytics tables.
+- namelsad (VARCHAR(100)): Census legal/statistical area description, useful
+  when matching federal metadata conventions.
+- classfp (VARCHAR(2)): Census class code for county-level entity type; used
+  for strict administrative harmonization with TIGER definitions.
+- mtfcc (VARCHAR(5)): MAF/TIGER feature class code, useful for lineage and
+  QA when ingesting boundary updates.
+- csafp (VARCHAR(3)): Combined Statistical Area code for metropolitan grouping
+  beyond county boundaries.
+- cbsafp (VARCHAR(5)): Core-Based Statistical Area code for metro/micro area
+  alignment and labor-market analytics.
+- funcstat (VARCHAR(1)): Functional status flag; used to distinguish active
+  administrative entities from historical/nonstandard records.
+- aland (BIGINT): Land area in native TIGER units. Supports independent area-
+  based QA against derived geometry area.
+- awater (BIGINT): Water area in native TIGER units. Useful for density
+  normalization and interpretation of service coverage gaps.
+- intptlat (VARCHAR(11)): Internal point latitude from source metadata;
+  primarily lineage/diagnostic metadata, not routing geometry.
+- intptlon (VARCHAR(12)): Internal point longitude from source metadata;
+  primarily used for reconciliation with source boundaries.
+- area_sqkm (DECIMAL(10,2)): Computed area in square kilometers in projected
+  CRS, used for normalized county-level intensity metrics.
+- is_metro (BOOLEAN, default FALSE): Metro designation indicator used for
+  stratified urban-rural benchmarking and policy segmentation.
+- geom (GEOMETRY(MULTIPOLYGON, 26915), NOT NULL): Authoritative county
+  geometry used for containment joins and choropleth analysis.
+- unemployment_rate (DECIMAL(5,2)): County unemployment percent from labor
+  statistics integration; economic stress signal for vulnerability models.
+- labor_force (INTEGER): County labor force size used to contextualize
+  unemployment rates by absolute population exposure.
+
+Constraints and indexes:
+- valid_county_geom: geometry validity check.
+- idx_counties_geom: GIST spatial index for containment/intersection queries.
+- idx_counties_metro: metro filter acceleration.
+
+
+3.2 geo_tracts
+--------------------------------------------------------------------------------
+Purpose:
+- Census tract-level health profile table with spatial point geometry.
+
+Grain:
+- One row per census tract (tract_fips).
+
+Columns:
+- tract_fips (VARCHAR(11), PK): 11-digit tract identifier. Primary join key
+  to tract-level analytics and higher-resolution socioeconomic features.
+- county_fips (VARCHAR(5), FK -> geo_counties.county_fips): County linkage for
+  rollups and county-level health summaries.
+- county_name (VARCHAR(50)): Denormalized county label for faster read queries
+  and direct report output without additional lookup joins.
+- total_population (INTEGER): Tract population denominator for weighted health
+  aggregations and burden estimation.
+- geom (GEOMETRY(POINT, 26915), NOT NULL): Tract reference point used for
+  neighborhood proximity modeling and lightweight map rendering.
+- no_insurance_pct (DECIMAL(5,2)): Percent uninsured adults; access-to-care
+  proxy and barrier predictor.
+- high_bp_pct (DECIMAL(5,2)): Hypertension prevalence; chronic condition signal
+  associated with long-term nutrition and healthcare needs.
+- diabetes_pct (DECIMAL(5,2)): Diabetes prevalence; high-priority chronic risk
+  indicator often used in food access interventions.
+- obesity_pct (DECIMAL(5,2)): Obesity prevalence; core nutrition and physical-
+  environment outcome metric.
+- smoking_pct (DECIMAL(5,2)): Smoking prevalence; general health burden and
+  social determinant proxy.
+- mental_health_pct (DECIMAL(5,2)): Frequent poor mental health prevalence;
+  important for service utilization behavior assumptions.
+- depression_pct (DECIMAL(5,2)): Depression prevalence; key equity and access
+  vulnerability variable.
+- poor_health_pct (DECIMAL(5,2)): Poor/fair general health prevalence; broad
+  outcome marker for cumulative community disadvantage.
+- poor_sleep_pct (DECIMAL(5,2)): Poor sleep prevalence; correlated with stress,
+  shift work patterns, and chronic disease risk.
+
+Constraints and indexes:
+- idx_tracts_geom: GIST spatial index.
+- idx_tracts_county: tract-to-county aggregation index.
+
+
+3.3 geo_block_groups
+--------------------------------------------------------------------------------
+Purpose:
+- Block-group geometry table with EPA Smart Location indicators.
+
+Grain:
+- One row per census block group (bg_fips).
+
+Columns:
+- bg_fips (VARCHAR(12), PK): 12-digit block group identifier. Finest standard
+  geography in this model for neighborhood-scale targeting.
+- state_fips (VARCHAR(2)): State identifier for cross-state scaling and
+  defensive data quality checks.
+- county_fips (VARCHAR(5), FK -> geo_counties.county_fips): County linkage
+  used for county summaries and partitioning large spatial queries.
+- tract_ce (VARCHAR(6)): Tract code element from source geography.
+- blkgrp_ce (VARCHAR(1)): Block group code element used in hierarchical GEOID
+  decomposition and reconciliation.
+- csa_name (VARCHAR(100)): Combined Statistical Area name for macro-regional
+  labor and mobility context.
+- cbsa_name (VARCHAR(100)): Core-based metro name for metro-submetro analysis.
+- geom (GEOMETRY(MULTIPOLYGON, 26915), NOT NULL): Block group polygon used for
+  high-resolution accessibility and service gap mapping.
+- tot_pop (INTEGER): Total resident population for exposure modeling.
+- count_hu (INTEGER): Housing unit count used for occupancy, density, and
+  infrastructure planning metrics.
+- households (INTEGER): Household count for per-household normalization of
+  demand and vehicle dependency metrics.
+- tot_emp (INTEGER): Total jobs in block group; employment destination measure
+  for daytime activity and trip generation modeling.
+- gross_res_density (DECIMAL(10,4)): Residential density metric (SLD D1A),
+  representing built form intensity.
+- activity_density (DECIMAL(10,4)): Activity density metric (SLD D1B), mixing
+  jobs and residents to approximate place intensity.
+- jobs_per_hh (DECIMAL(10,4)): Jobs-to-households balance (SLD D2A_JPHH), used
+  to assess land-use balance and commute pressure.
+- road_network_density (DECIMAL(10,4)): Street network density (SLD D3A),
+  indicating local connectivity potential.
+- intersection_density (DECIMAL(10,4)): Intersection density (SLD D3B), strong
+  proxy for walkable street grid structure.
+- dist_nearest_transit (DECIMAL(10,4)): SLD transit proximity metric (D4A),
+  used as a baseline transit access signal.
+- jobs_auto_45 (DECIMAL(12,2)): Jobs reachable by auto in 45 minutes (D5AR),
+  regional opportunity accessibility metric.
+- jobs_transit_45 (DECIMAL(12,2)): Jobs reachable by transit in 45 minutes
+  (D5AE), transit opportunity accessibility metric.
+- walkability_index (DECIMAL(5,2)): National Walkability Index (1-20 style
+  scale), composite built-environment quality indicator.
+
+Constraints and indexes:
+- idx_bg_geom: GIST polygon index for spatial joins.
+- idx_bg_county: county partition index.
+- idx_bg_walkability: walkability ranking/filter index.
+
+
+3.4 network_roads
+--------------------------------------------------------------------------------
+Purpose:
+- Drivable road segment network for distance and routing analytics.
+
+Grain:
+- One row per road segment (segment_id).
+
+Columns:
+- segment_id (SERIAL, PK): Surrogate road segment identifier used by routing
+  workflows and cross-table references.
+- roadseg_id (VARCHAR(50)): Source road segment ID from road centerline data;
+  supports lineage and re-ingestion reconciliation.
+- route_id (VARCHAR(50)): Route identifier used to group related segment parts
+  across an arterial/highway corridor.
+- route_sys (VARCHAR(10)): Route system classification (state/county/etc.),
+  useful for hierarchy-aware network diagnostics.
+- st_concat (VARCHAR(200)): Concatenated street name label for operations,
+  debugging, and map display.
+- road_class (VARCHAR(20)): Functional class (freeway/primary/etc.) used to
+  parameterize speed assumptions and travel impedance.
+- speed_limit (INTEGER): Posted or inferred speed estimate used in travel-time
+  and generalized cost calculations.
+- oneway (VARCHAR(2)): One-way directionality marker, critical for realistic
+  graph construction and route feasibility.
+- funcls_fed (VARCHAR(10)): Federal functional class code used for standardized
+  transportation analysis alignment.
+- num_lanes (VARCHAR(10)): Lane count metadata used in capacity and congestion
+  approximation.
+- surf_type (VARCHAR(30)): Surface type descriptor, useful for mobility mode
+  suitability and condition-based modeling.
+- co_name_l (VARCHAR(50)): County name on left side of segment, used for
+  boundary-adjacent segments crossing jurisdictions.
+- co_name_r (VARCHAR(50)): County name on right side; paired with left county
+  for split-jurisdiction QA.
+- co_code_l (VARCHAR(5)): Left-side county FIPS-like code for coded joins.
+- co_code_r (VARCHAR(5)): Right-side county code for dual-jurisdiction logic.
+- zip_l (VARCHAR(5)): Left-side ZIP code for service territory overlays.
+- zip_r (VARCHAR(5)): Right-side ZIP code for routing/boundary edge checks.
+- length_m (DECIMAL(12,2)): Segment length in meters for distance metrics and
+  base impedance calculations.
+- geom (GEOMETRY(MULTILINESTRING, 26915), NOT NULL): Road segment geometry.
+- source_node (BIGINT): Graph source vertex ID for pgRouting topology.
+- target_node (BIGINT): Graph target vertex ID for pgRouting topology.
+
+Constraints and indexes:
+- idx_roads_geom: spatial line index.
+- idx_roads_class: class-filter index.
+- idx_roads_source, idx_roads_target: routing graph traversal support.
+
+
+3.5 network_transit_stops
+--------------------------------------------------------------------------------
+Purpose:
+- GTFS stop inventory with spatial location and accessibility metadata.
+
+Grain:
+- One row per transit stop (stop_id).
+
+Columns:
+- stop_id (VARCHAR(50), PK): GTFS stop identifier used as the canonical stop
+  key for stop_times and service frequency enrichment.
+- stop_code (VARCHAR(20)): Public-facing short stop code, useful for rider-
+  facing tools and operational QA.
+- stop_name (VARCHAR(200)): Primary stop name for maps and report outputs.
+- stop_desc (TEXT): Extended stop description, used for context and quality
+  checks where stop naming is ambiguous.
+- stop_lat (DECIMAL(10,7)): Original latitude in geographic coordinates for
+  source lineage and export compatibility.
+- stop_lon (DECIMAL(10,7)): Original longitude in geographic coordinates.
+- stop_url (VARCHAR(500)): Agency URL for stop information.
+- location_type (INTEGER): GTFS location type indicator (platform/station/etc.)
+  used for transfer and hierarchy logic.
+- wheelchair_accessible (INTEGER): GTFS accessibility flag used to filter stop
+  options for limited-mobility scenarios.
+- platform_code (VARCHAR(10)): Platform identifier used in station-level
+  transfer modeling.
+- parent_station (VARCHAR(50)): Parent station key for nested stop structures
+  and complex transfer locations.
+- level_id (VARCHAR(50)): GTFS level reference for vertical circulation context
+  in larger station assets.
+- zone_id (VARCHAR(20)): Fare or service zone field supporting fare-aware
+  accessibility metrics.
+- geom (GEOMETRY(POINT, 26915), NOT NULL): Stop location in projected CRS for
+  distance and nearest-stop calculations.
+- routes_served (INTEGER): Derived count of unique routes serving the stop;
+  stop connectivity strength feature.
+- avg_headway_min (INTEGER): Derived mean headway in minutes; service quality
+  indicator for effective transit accessibility.
+
+Constraints and indexes:
+- idx_transit_geom: nearest-stop and catchment query acceleration.
+
+
+3.6 network_roundabouts
+--------------------------------------------------------------------------------
+Purpose:
+- Point inventory of roundabouts affecting pedestrian, bicycle, and vehicular
+  routing behavior at intersections.
+
+Grain:
+- One row per roundabout feature (roundabout_id).
+
+Columns:
+- roundabout_id (SERIAL, PK): Surrogate key for roundabout records.
+- city (VARCHAR(100)): City name for local jurisdiction reporting.
+- county (VARCHAR(50)): County label from source for barrier aggregation.
+- intersection (VARCHAR(200)): Intersection name/descriptor where roundabout
+  exists.
+- on_highway (VARCHAR(100)): Highway/road corridor hosting the feature.
+- previous_intersection (VARCHAR(200)): Prior nearby intersection descriptor,
+  helpful for linear corridor interpretation.
+- roundabout_type (VARCHAR(50)): Type classification (single-lane, multi-lane,
+  etc.) used for crossing complexity assumptions.
+- bike_accommodation (VARCHAR(100)): Bicycle accommodation descriptor for
+  multimodal safety and route penalty models.
+- sidewalks (VARCHAR(100)): Sidewalk availability/condition descriptor used for
+  pedestrian passability scoring.
+- total_bypass (INTEGER): Count of bypass elements; indicator of geometry
+  complexity and crossing path options.
+- min_50 (VARCHAR(50)): Source attribute retained for engineering metadata; may
+  encode minimum design criteria from source system.
+- number_of (INTEGER): Source count-style attribute for internal design coding
+  and QA reconciliation.
+- total_approaches (INTEGER): Number of roadway approaches; direct indicator of
+  conflict complexity for non-motorized users.
+- inscribed_diameter (VARCHAR(50)): Roundabout size descriptor influencing
+  crossing distance and perceived barrier severity.
+- year_opened (INTEGER): Operational year for trend analysis and before/after
+  studies.
+- geom (GEOMETRY(POINT, 26915), NOT NULL): Roundabout point location.
+
+Constraints and indexes:
+- idx_roundabouts_geom: spatial index for barrier proximity joins.
+
+
+3.7 network_medians
+--------------------------------------------------------------------------------
+Purpose:
+- Linear inventory of median barriers and structures relevant to pedestrian
+  crossing and turning movement constraints.
+
+Grain:
+- One row per median line feature (median_id).
+
+Columns:
+- median_id (SERIAL, PK): Surrogate median identifier.
+- route_id (VARCHAR(50)): Corridor identifier linking median segments to a
+  roadway route context.
+- from_measure (DECIMAL(12,4)): Linear reference start measure along route.
+- to_measure (DECIMAL(12,4)): Linear reference end measure along route.
+- median_width (VARCHAR(50)): Width descriptor used to estimate crossing burden
+  and physical separation severity.
+- median_type (VARCHAR(10)): Compact median type code used for category logic.
+- median_type_desc (VARCHAR(50)): Human-readable median type description.
+- median_structure (VARCHAR(10)): Structure code (curb/barrier/etc.) used for
+  passability and turn-restriction assumptions.
+- median_structure_desc (VARCHAR(100)): Expanded structure description for
+  reporting and model explainability.
+- geom (GEOMETRY(MULTILINESTRINGZ, 26915), NOT NULL): 3D line geometry (with Z)
+  supporting detailed corridor visualization.
+
+Constraints and indexes:
+- idx_medians_geom: spatial line index for routing overlays.
+
+
+3.8 socioeconomic_data
+--------------------------------------------------------------------------------
+Purpose:
+- Unified socioeconomic indicators table that can attach to tract or block-
+  group geography and feed equity scoring.
+
+Grain:
+- One row per geographic unit in geoid (tract or block group).
+
+Columns:
+- geoid (VARCHAR(15), PK): Flexible geographic key storing tract/block-group
+  identifiers for integrated socioeconomic joins.
+- geoid_type (VARCHAR(15)): Type discriminator ('tract' or 'block_group') used
+  to enforce correct join logic to geometry tables.
+- total_pop (INTEGER): Population count for weighting socioeconomic indicators.
+- pop_white (INTEGER): White population count for demographic composition and
+  disparity analysis.
+- pop_black (INTEGER): Black population count for equity and outcome gap
+  analysis.
+- pop_asian (INTEGER): Asian population count for demographic context.
+- pop_hispanic (INTEGER): Hispanic population count for targeted access and
+  language/cultural service planning.
+- median_income (INTEGER): Median household income, primary affordability and
+  socioeconomic status indicator.
+- pct_below_poverty (DECIMAL(5,2)): Poverty prevalence signal used in hardship
+  and service-priority scoring.
+- rent_1br (INTEGER): One-bedroom fair-market rent proxy for baseline housing
+  cost pressure.
+- rent_2br (INTEGER): Two-bedroom fair-market rent proxy for family household
+  housing pressure.
+- rent_burden_pct (DECIMAL(5,2)): Share of households with high rent burden;
+  key financial stress variable.
+- no_vehicle_pct (DECIMAL(5,2)): Vehicle access deficit signal used directly in
+  mobility-constrained food access analysis.
+- food_insecurity_rate (DECIMAL(5,2)): Food insecurity prevalence; direct need
+  variable for intervention prioritization.
+- need_score (DECIMAL(5,2), GENERATED STORED): Composite vulnerability score
+  computed as weighted sum:
+  0.35 * poverty + 0.25 * rent burden + 0.25 * no vehicle + 0.15 * food
+  insecurity. Stored generation ensures consistent scoring without ETL drift.
+
+Constraints and indexes:
+- idx_socio_type: geoid type partitioning index.
+- idx_socio_need: prioritization/ranking index on need_score.
+
+
+3.9 facilities
+--------------------------------------------------------------------------------
+Purpose:
+- Candidate and active logistics facilities for distribution and simulation.
+
+Grain:
+- One row per facility location (facility_id).
+
+Columns:
+- facility_id (SERIAL, PK): Surrogate facility identifier used across matrix
+  and simulation output tables.
+- facility_type (VARCHAR(20), CHECK): Allowed values:
+  'distribution_center', 'warehouse'. Enforces controlled facility taxonomy.
+- name (VARCHAR(100)): Facility label for scenario design and reporting.
+- status (VARCHAR(10), default 'active', CHECK): Allowed values: 'active',
+  'proposed', 'closed'. Enables scenario lifecycle management.
+- geom (GEOMETRY(POINT, 26915), NOT NULL): Canonical facility location used for
+  all travel and catchment computations.
+- lat (DECIMAL(10,7)): Optional latitude for external API interoperability and
+  human verification.
+- lon (DECIMAL(10,7)): Optional longitude for external integrations.
+- county_fips (VARCHAR(5)): Spatially assigned county key for county-level
+  capacity and equity rollups.
+- tract_fips (VARCHAR(11)): Spatially assigned tract key for neighborhood-scale
+  impact analysis.
+- bg_fips (VARCHAR(12)): Spatially assigned block-group key for high-resolution
+  service targeting.
+- hourly_capacity (INTEGER, default 50): Max service throughput per hour.
+- daily_capacity (INTEGER, default 400): Daily throughput ceiling used in
+  capacity-utilization and queue models.
+- parking_spaces (INTEGER): On-site vehicle accommodation signal affecting
+  pickup throughput and congestion assumptions.
+- ada_accessible (BOOLEAN, default FALSE): Accessibility compliance flag for
+  inclusive service eligibility.
+- has_pickup (BOOLEAN, default TRUE): Indicates pickup service availability.
+- has_delivery (BOOLEAN, default FALSE): Indicates delivery service support.
+- hours_json (JSONB): Structured operating hours payload for day/hour simulation
+  constraints and schedule-aware assignment.
+- setup_cost (DECIMAL(10,2)): One-time deployment cost used in facility
+  optimization economics.
+- monthly_operating_cost (DECIMAL(10,2)): Recurring cost input for scenario
+  cost-benefit comparison.
+- created_at (TIMESTAMP, default NOW()): Record creation timestamp for audit
+  history and scenario provenance.
+
+Constraints and indexes:
+- idx_facilities_geom: nearest-facility and catchment queries.
+- idx_facilities_status: scenario state filtering.
+
+
+3.10 synthetic_agents
+--------------------------------------------------------------------------------
+Purpose:
+- Synthetic population entities representing residents/households for agent-
+  based accessibility and demand simulation.
+
+Grain:
+- One row per synthetic agent (agent_id) per run_id population sample.
+
+Columns:
+- agent_id (SERIAL, PK): Unique synthetic agent key.
+- run_id (VARCHAR(50), NOT NULL): Simulation run namespace allowing multiple
+  scenario populations to coexist.
+- age (INTEGER): Age attribute for behavior calibration and need segmentation.
+- race (VARCHAR(20)): Simplified race category used for equity analysis and
+  distributional diagnostics.
+- household_size (INTEGER): Household member count driving demand volume
+  assumptions.
+- household_income (INTEGER): Income attribute used for affordability-sensitive
+  behavior and eligibility modeling.
+- home_geom (GEOMETRY(POINT, 26915), NOT NULL): Home location used as the
+  origin for travel/accessibility calculations.
+- bg_fips (VARCHAR(12)): Home block-group assignment for local context joins.
+- tract_fips (VARCHAR(11)): Home tract assignment for tract-level metrics.
+- mobility_type (VARCHAR(20), CHECK): Allowed values:
+  'mobile', 'limited_walking', 'wheelchair', 'transit_dependent', 'homebound'.
+  Encodes mobility constraints in mode feasibility.
+- has_vehicle (BOOLEAN): Vehicle ownership proxy controlling drive feasibility.
+- max_walk_distance_m (INTEGER): Agent-specific walking threshold for feasible
+  access modeling.
+- food_insecurity_risk (DECIMAL(5,2)): Agent-level risk intensity used to
+  prioritize outcomes and equity scoring.
+- sample_weight (DECIMAL(5,2), default 1.0): Expansion factor for scaling
+  sampled agents to represented population totals.
+
+Constraints and indexes:
+- idx_agents_run: run-level partitioning.
+- idx_agents_geom: spatial origin lookup.
+- idx_agents_bg: local aggregation by block group.
+
+
+3.11 accessibility_matrix
+--------------------------------------------------------------------------------
+Purpose:
+- Precomputed agent-to-facility accessibility relationships for rapid scenario
+  analysis without re-running full network routing each query.
+
+Grain:
+- One row per (agent_id, facility_id) pair.
+
+Columns:
+- matrix_id (SERIAL, PK): Surrogate row identifier.
+- agent_id (INTEGER, FK -> synthetic_agents.agent_id): Origin entity key.
+- facility_id (INTEGER, FK -> facilities.facility_id): Destination facility
+  key.
+- euclidean_distance_m (INTEGER): Straight-line distance baseline metric.
+- drive_distance_m (INTEGER): Network drive distance used for car-access
+  burden and assignment logic.
+- walk_distance_m (INTEGER): Network walk distance used for pedestrian
+  feasibility.
+- transit_time_min (INTEGER): Transit travel time estimate supporting public-
+  transport accessibility scoring.
+- can_walk (BOOLEAN): Whether walking access is feasible for agent/facility.
+- can_drive (BOOLEAN): Whether driving access is feasible.
+- can_transit (BOOLEAN): Whether transit access is feasible.
+- requires_delivery (BOOLEAN, GENERATED STORED): Derived as NOT(can_walk OR
+  can_drive OR can_transit). Encodes hard access failure requiring delivery.
+- accessibility_score (DECIMAL(8,2)): Composite generalized-cost score where
+  lower values indicate better access.
+
+Constraints and indexes:
+- UNIQUE(agent_id, facility_id): prevents duplicate accessibility pairs.
+- idx_matrix_agent: agent lookup acceleration.
+- idx_matrix_facility: facility lookup acceleration.
+- idx_matrix_delivery: partial index for delivery-required subset.
+
+
+3.12 simulation_results
+--------------------------------------------------------------------------------
+Purpose:
+- Stores scenario output metrics by facility and run for operational and equity
+  evaluation.
+
+Grain:
+- One row per run/facility/scenario/date/hour result observation.
+
+Columns:
+- result_id (SERIAL, PK): Surrogate result identifier.
+- run_id (VARCHAR(50), NOT NULL): Simulation run key for scenario grouping.
+- facility_id (INTEGER, FK -> facilities.facility_id): Facility dimension key
+  tying results to infrastructure attributes.
+- scenario_name (VARCHAR(100)): Human-readable scenario label (for example,
+  baseline vs expansion variants).
+- simulation_date (DATE): Calendar date of simulation output.
+- hour (INTEGER): Hour-of-day bucket enabling intraday pattern analysis.
+- predicted_visits (INTEGER): Expected in-person service volume.
+- predicted_deliveries (INTEGER): Expected delivery volume.
+- avg_wait_time_min (DECIMAL(5,2)): Predicted queue/wait burden indicator.
+- capacity_utilization_pct (DECIMAL(5,2)): Utilization ratio used for overload
+  detection and expansion planning.
+- gini_accessibility (DECIMAL(5,2)): Equity concentration metric where higher
+  values imply more unequal accessibility distribution.
+- created_at (TIMESTAMP, default NOW()): Result ingestion timestamp for
+  reproducibility and audit.
+
+Constraints and indexes:
+- idx_results_run: run-level retrieval.
+- idx_results_facility: facility-level trend analysis.
+
+
+4. VIEW DEFINITIONS AND ANALYTICAL PURPOSE
+================================================================================
+
+4.1 vw_county_summary
+--------------------------------------------------------------------------------
+Purpose:
+- County-level rollup joining county boundaries, tract health metrics, and
+  block-group built environment indicators.
+
+Fields:
+- county_fips: County identifier from geo_counties.
+- county_name: County display name.
+- is_metro: Metro/non-metro segmentation flag.
+- area_sqkm: County area for normalized indicator comparisons.
+- unemployment_rate: County unemployment signal.
+- labor_force: County labor force denominator.
+- tract_count: Number of distinct tracts contributing to county metrics.
+- avg_diabetes_pct: Mean tract diabetes prevalence by county.
+- avg_obesity_pct: Mean tract obesity prevalence by county.
+- avg_no_insurance_pct: Mean tract uninsured prevalence by county.
+- avg_depression_pct: Mean tract depression prevalence by county.
+- block_group_count: Number of distinct block groups in county.
+- avg_walkability: Mean block-group walkability score by county.
+
+Analytical value:
+- Supports county benchmarking dashboards and metro vs non-metro comparisons.
+- Provides a standardized blend of health, labor, and built-environment
+  indicators in one query surface.
+
+
+4.2 vw_transit_access
+--------------------------------------------------------------------------------
+Purpose:
+- Block-group transit access summary using 800 meter stop proximity.
+
+Fields:
+- bg_fips: Block group identifier.
+- county_fips: County linkage for aggregate reporting.
+- tot_pop: Block-group population for weighted access estimates.
+- walkability_index: Built-environment context feature.
+- dist_nearest_transit: SLD transit-distance indicator retained for
+  comparison against stop-proximity counts.
+- jobs_transit_45: Transit destination accessibility metric.
+- transit_stops_nearby: Count of stops within 800m of block-group geometry.
+
+Analytical value:
+- Rapidly identifies transit-poor neighborhoods.
+- Enables weighted accessibility gap analysis when combined with socioeconomic
+  need and health burden fields.
+
+
+5. RELATIONSHIP MAP AND JOIN STRATEGY
+================================================================================
+Core relationship chain:
+- geo_counties (county_fips)
+  <- geo_tracts (county_fips)
+  <- geo_block_groups (county_fips)
+- geo_tracts (tract_fips) and geo_block_groups (bg_fips)
+  <- facilities (tract_fips, bg_fips)
+  <- synthetic_agents (tract_fips, bg_fips)
+- facilities (facility_id) and synthetic_agents (agent_id)
+  <- accessibility_matrix
+- facilities (facility_id) and run_id
+  <- simulation_results
+
+Analytical join patterns:
+- County-level equity monitoring: vw_county_summary + socioeconomic_data.
+- Neighborhood targeting: geo_block_groups + vw_transit_access +
+  socioeconomic_data.need_score.
+- Simulation outcome fairness: simulation_results + accessibility_matrix +
+  synthetic_agents.mobility_type.
+
+
+6. ANALYTICAL READINESS ASSESSMENT
+================================================================================
+Ready now:
+- Geospatial reference and transportation geometry layers.
+- Health and built-environment analytics at tract/block-group scale.
+- Core views for county and transit access summaries.
+
+Partially ready:
+- socioeconomic_data and simulation tables are structurally complete and include
+  strong constraints/generated fields, but require load/population pipelines.
+
+Key strengths in current schema:
+- Clear separation of geographic, network, socioeconomic, and simulation
+  concerns.
+- Good indexing coverage for both spatial and analytical query workloads.
+- Deterministic generated columns reduce metric inconsistency risk.
+
+
+7. CONCLUSION
+================================================================================
+The updated schema is now an end-to-end analytical foundation: it supports
+spatial equity diagnostics, transportation accessibility modeling, and
+simulation scenario evaluation in a single normalized design. The field set is
+comprehensive, and each major domain now has explicit keys, constraints, and
+performance indexes to support scalable production analytics.
+
+================================================================================
+END OF REPORT
+================================================================================

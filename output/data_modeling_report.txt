@@ -1,0 +1,647 @@
+================================================================================
+ENTERPRISE DATA SOLUTION - DATA MODELING & PROCESSING REPORT
+================================================================================
+Generated: 2026-02-21 12:53:53
+Base Directory: c:\Users\James\Downloads\enterprise-data-solution
+
+================================================================================
+EXECUTIVE SUMMARY
+================================================================================
+
+This report documents the data modeling procedures, processing steps, and outputs
+for the Enterprise Data Solution project. The solution integrates 17 datasets
+spanning geospatial boundaries, transportation infrastructure, public health,
+demographics, economics, and transit operations focused on Minnesota and the
+Twin Cities metropolitan area.
+
+COORDINATE REFERENCE SYSTEMS:
+  - All output shapefiles standardized to EPSG:26915 (NAD83 / UTM Zone 15N)
+  - Source data converted from: EPSG:4269 (NAD83 Geographic), EPSG:4326 (WGS84),
+    ESRI:102039 (USA Contiguous Albers Equal Area Conic)
+
+DATA MODEL ARCHITECTURE:
+  The datasets form a multi-layer spatial data model linked through geographic
+  identifiers at various resolutions:
+
+  Layer 1 - Administrative Boundaries (County polygons)
+    TIGER County Boundaries -> mn_counties.shp
+    Join keys: STATEFP + COUNTYFP = GEOID (5-digit FIPS)
+
+  Layer 2 - Built Environment (Census Block Group polygons)
+    EPA Smart Location Database -> mn_smart_location.shp
+    Join keys: GEOID20 (12-digit: state + county + tract + block group)
+
+  Layer 3 - Health Indicators (Census Tract points)
+    CDC PLACES -> mn_health_indicators.shp
+    Join keys: TractFIPS (11-digit), CountyFIPS (5-digit)
+
+  Layer 4 - Transportation Infrastructure (Road lines, structure points)
+    Road Centerlines -> metro_major_roads.shp
+    Road Structures -> mn_roundabouts.shp, mn_medians.shp
+    Join keys: CO_CODE_L/R, spatial overlay
+
+  Layer 5 - Transit Network (Stops + Temporal Events)
+    Metro Transit GTFS -> metro_transit_stops.shp
+    Temporal outputs -> gtfs_service_dates.csv, gtfs_stop_events.csv
+    Join keys: stop_id, trip_id, service_date, timepoint
+
+  Layer 6 - Tabular Socioeconomic Data (joinable to boundaries)
+    Decennial Census, ACS Income, County Health Rankings,
+    Population Estimates, HUD FMR, Unemployment, Ridership
+    Join keys: GEO_ID, FIPS codes
+
+SPATIAL JOIN STRATEGY:
+  Primary: County FIPS code joins (5-digit) across all county-level datasets
+  Secondary: Tract FIPS (11-digit) for tract-level health and SLD data
+  Tertiary: Spatial overlay/intersect for point-in-polygon transit stop assignment
+
+
+================================================================================
+1. TIGER County Boundaries - Minnesota Counties
+================================================================================
+
+Source: US Census Bureau TIGER/Line Shapefiles (2025)
+Original CRS: EPSG:4269 (NAD83 Geographic)
+Output CRS: EPSG:26915 (NAD83 / UTM Zone 15N)
+Total US counties: 3235
+Minnesota counties extracted: 87
+Metro counties flagged: 10 (Anoka, Carver, Chisago, Dakota, Hennepin, Isanti, Ramsey, Scott, Sherburne, Washington)
+Total MN area: 225,135 sq km
+Metro area: 11,186 sq km (5.0% of state)
+Output: mn_counties.shp
+Key fields: STATEFP, COUNTYFP, GEOID, NAME, NAMELSAD, ALAND, AWATER, AREA_SQKM, IS_METRO
+
+
+================================================================================
+3. Road Structures - Roundabouts & Medians
+================================================================================
+
+Source: Minnesota Department of Transportation (MnDOT)
+Format: GeoPackage
+CRS: EPSG:26915 (NAD83 / UTM Zone 15N)
+Layers: Roundabouts_in_Minnesota, Medians_in_Minnesota
+Outputs: mn_roundabouts.shp, mn_medians.shp
+
+  Roundabouts:
+    Total features: 583
+    Geometry type: Point
+    Year range: 1995 - 2025
+    Unknown opening year count: 89
+    Top counties:
+      Hennepin: 66
+      Washington: 59
+      Dakota: 49
+      Carver: 40
+      Wright: 39
+      Scott: 34
+      Olmsted: 26
+      Stearns: 26
+      Anoka: 24
+      Blue Earth: 19  Medians:
+    Total features: 22316
+    Geometry type: MultiLineString
+    Median types:
+      Curbed: 16621
+      Unprotected: 4084
+      Positive Barrier – rigid: 849
+      Positive Barrier – flexible: 559
+      Positive Barrier – semi-rigid: 201
+      Unknown: 2
+
+Key data model: Linear Referencing System (LRS) for medians, point locations for roundabouts
+
+
+================================================================================
+4. EPA Smart Location Database V3
+================================================================================
+
+Source: EPA Smart Location Database Version 3.0 (May 2021)
+Original CRS: ESRI:102039 (USA Contiguous Albers Equal Area Conic)
+Output CRS: EPSG:26915 (NAD83 / UTM Zone 15N)
+Total US block groups: 220,739
+MN block groups extracted: 4,111
+Total variables: 182
+Key variables selected: 21
+Output: mn_smart_location.shp
+
+Key Variable Statistics (MN):
+    TotPop: mean=1344.53, median=1131.00, range=[0.00, 9428.00]
+    TotEmp: mean=691.90, median=228.00, range=[0.00, 70761.00]
+    D1B: mean=6.62, median=3.28, range=[0.00, 2566.54]
+    D3A: mean=13.96, median=14.05, range=[0.00, 56.45]
+    NatWalkInd: mean=9.18, median=8.50, range=[1.00, 19.67]
+
+Data model: Census Block Group level built environment indicators including:
+  - Density (D1): residential, population, employment, activity
+  - Diversity (D2): land use mix, jobs-housing balance
+  - Design (D3): road network density, intersection density
+  - Transit Distance (D4): distance to nearest transit stop
+  - Destination Accessibility (D5): jobs reachable by auto/transit
+  - National Walkability Index (NatWalkInd): composite walkability score
+
+
+================================================================================
+5. Metro Transit GTFS Feed
+================================================================================
+
+Source: Metro Transit (Minneapolis-St. Paul)
+Format: GTFS (General Transit Feed Specification)
+Agency: Metro Transit, Met Council, Maple Grove, Plymouth, SouthWest Transit, Airport (MAC), University of Minnesota
+Feed version: 1770826119
+Output CRS: EPSG:26915 (NAD83 / UTM Zone 15N)
+Outputs:
+  - metro_transit_stops.shp
+  - gtfs_service_dates.csv
+  - gtfs_stop_events.csv
+
+GTFS Tables:
+  stops.txt: 8,565 stops
+  routes.txt: 123 routes
+  trips.txt: 35,037 trips
+  stop_times.txt: 1,677,484 stop events (raw schedule rows)
+  calendar.txt: 24 service patterns
+  calendar_dates.txt: 13 service exceptions
+
+Resolved temporal artifacts:
+  service_id/service_date rows: 316
+  fact stop-event rows materialized: 15,712,669
+  invalid time rows logged: 0
+  rows skipped (unusable times/sequence): 0
+
+Route Types:
+    Bus: 120 routes
+    Light Rail/Streetcar: 3 routes
+
+Trips per route: mean=285, max=1,285
+
+Data model: Relational (agency -> routes -> trips -> stop_times -> stops)
+Spatial component: Point geometry from stop lat/lon coordinates
+Temporal component: Materialized via bridge_gtfs_service_date + fact_gtfs_stop_event with HH>=24 normalization and day offsets
+
+
+================================================================================
+6. CDC PLACES Health Indicators
+================================================================================
+
+Source: CDC PLACES (Population Level Analysis and Community Estimates)
+Spatial unit: Census Tract centroids
+Original format: CSV with POINT(lon lat) geolocation
+Output CRS: EPSG:26915 (NAD83 / UTM Zone 15N)
+Total US tracts: 83,522
+MN tracts extracted: 1,500
+Health indicators available: 39
+Output: mn_health_indicators.shp
+
+All health measures (crude prevalence):
+  ACCESS2_CrudePrev, ARTHRITIS_CrudePrev, BINGE_CrudePrev, BPHIGH_CrudePrev, BPMED_CrudePrev, CANCER_CrudePrev, CASTHMA_CrudePrev, CHD_CrudePrev, CHECKUP_CrudePrev, CHOLSCREEN_CrudePrev, COLON_SCREEN_CrudePrev, COPD_CrudePrev, CSMOKING_CrudePrev, DENTAL_CrudePrev, DEPRESSION_CrudePrev, DIABETES_CrudePrev, GHLTH_CrudePrev, HIGHCHOL_CrudePrev, LPA_CrudePrev, MAMMOUSE_CrudePrev, MHLTH_CrudePrev, OBESITY_CrudePrev, PHLTH_CrudePrev, SLEEP_CrudePrev, STROKE_CrudePrev, TEETHLOST_CrudePrev, HEARING_CrudePrev, VISION_CrudePrev, COGNITION_CrudePrev, SELFCARE_CrudePrev, INDEPLIVE_CrudePrev, DISABILITY_CrudePrev, LONELINESS_CrudePrev, FOODSTAMP_CrudePrev, FOODINSECU_CrudePrev, HOUSINSECU_CrudePrev, SHUTUTILITY_CrudePrev, LACKTRPT_CrudePrev, EMOTIONSPT_CrudePrev
+
+Top 5 MN counties by obesity prevalence:
+    Mahnomen: 44.1%
+    McLeod: 42.0%
+    Benton: 40.8%
+    Fillmore: 40.8%
+    Kandiyohi: 40.6%
+
+Top 5 MN counties by diabetes prevalence:
+    Mahnomen: 17.7%
+    Aitkin: 15.2%
+    Cass: 14.9%
+    Itasca: 14.0%
+    Pine: 13.5%
+
+Data model: Tract-level point features with crude prevalence estimates and 95% CIs
+Join key: TractFIPS (11-digit), CountyFIPS (5-digit)
+
+
+================================================================================
+7. Decennial Census 2020 - Population
+================================================================================
+
+Source: U.S. Census Bureau, 2020 Census
+Tables present:
+  DECENNIALCD1182020.P1: 52 geographic areas, 4 columns
+  DECENNIALCD1192020.P1: 52 geographic areas, 4 columns
+  DECENNIALDHC2020.P1: 52 geographic areas, 4 columns
+  DECENNIALDHCAS2020.P1: 1 geographic areas, 4 columns
+  DECENNIALDHCGU2020.P1: 1 geographic areas, 4 columns
+  DECENNIALDHCMP2020.P1: 1 geographic areas, 4 columns
+  DECENNIALDHCVI2020.P1: 1 geographic areas, 4 columns
+  DECENNIALPL2020.P1: 52 geographic areas, 74 columns
+
+Coverage: Multiple geographic summary levels (states, territories, CD-118, PL)
+Disclosure avoidance: Statistical noise applied for confidentiality
+Data model: Flat tabular with GEO_ID geographic identifiers
+Join key: GEO_ID (hierarchical: state|county|tract|block group)
+
+Census Datasets Available:
+  DECENNIALDHC2020.P1 - Demographic and Housing Characteristics (all states/territories)
+  DECENNIALCD118/CD119 - Congressional Districts (118th/119th Congress)
+  DECENNIALDHCAS/GU/MP/VI - American Samoa, Guam, Northern Mariana Islands, US Virgin Islands
+  DECENNIALPL2020.P1 - Redistricting Data
+
+
+================================================================================
+8. ACS 5-Year Income Distribution (2024)
+================================================================================
+
+Source: U.S. Census Bureau, American Community Survey 5-Year Estimates (2024)
+Table: S1901 - Income in the Past 12 Months (2024 inflation-adjusted dollars)
+Geographic areas: 1 (states + US total)
+Column groups: Households, Families, Married-couple families, Nonfamily households
+Metrics per group: Income brackets (<$10K through $200K+), median, mean, allocation rates
+
+Income brackets: Less than $10,000 | $10,000-$14,999 | $15,000-$24,999 | $25,000-$34,999 |
+  $35,000-$49,999 | $50,000-$74,999 | $75,000-$99,999 | $100,000-$149,999 |
+  $150,000-$199,999 | $200,000 or more
+
+Data model: Subject table with estimate (E) and margin of error (M) paired columns
+Statistical methodology: ACS raking ratio estimation with person/housing unit weights
+Join key: GEO_ID
+
+
+================================================================================
+9. County Health Rankings (2025 v4)
+================================================================================
+
+Source: Robert Wood Johnson Foundation / University of Wisconsin Population Health Institute
+Format: Excel workbook
+  Documentation sheets: Data Dictionary 2025
+
+Worksheets:
+  Introduction: 241 rows x 3 cols
+  Select Measure Data: 3211 rows x 225 cols
+  Select Measure Sources & Years: 38 rows x 8 cols
+  Additional Measure Data: 3212 rows x 396 cols
+  Addtl Measure Sources & Years: 71 rows x 5 cols
+  Health Groups: 3211 rows x 10 cols
+
+Data model: County-level health outcomes and health factors with:
+  - Health Outcomes: length of life, quality of life
+  - Health Behaviors: smoking, obesity, physical activity, alcohol, STIs
+  - Clinical Care: uninsured, primary care, preventable hospital stays
+  - Social & Economic Factors: education, employment, income, children in poverty
+  - Physical Environment: air quality, water quality, housing, transit
+
+
+================================================================================
+10. Census Population Estimates
+================================================================================
+
+Source: U.S. Census Bureau, Population Estimates Program
+Format: XLS
+Records: 3,199
+Columns (sample): Table with column headers in rows 3 and 4, Unnamed: 1, Unnamed: 2, Unnamed: 3, Unnamed: 4, Unnamed: 5, Unnamed: 6, Unnamed: 7, Unnamed: 8, Unnamed: 9...
+Total columns: 31
+
+Data model: County-level population estimates (intercensal)
+Methodology: Demographic components method (births + immigration - deaths - emigration)
+
+
+================================================================================
+11. HUD Fair Market Rent
+================================================================================
+
+Source: U.S. Department of Housing and Urban Development
+Format: XLSX
+Records: 51,899
+Columns (sample): ZIP
+Code, HUD Area Code, HUD Fair Market Rent Area Name, SAFMR
+0BR, SAFMR
+0BR -
+90%
+Payment
+Standard, SAFMR
+0BR -
+110%
+Payment
+Standard, SAFMR
+1BR, SAFMR
+1BR -
+90%
+Payment
+Standard, SAFMR
+1BR -
+110%
+Payment
+Standard, SAFMR
+2BR, SAFMR
+2BR -
+90%
+Payment
+Standard, SAFMR
+2BR -
+110%
+Payment
+Standard, SAFMR
+3BR, SAFMR
+3BR -
+90%
+Payment
+Standard, SAFMR
+3BR -
+110%
+Payment
+Standard...
+Total columns: 18
+
+Data model: Metropolitan area / county-level fair market rents by bedroom count
+Purpose: Determines payment standards for Housing Choice Voucher program
+Methodology: ACS gross rent estimates with adjustments for recent trends
+
+
+================================================================================
+12. Local Area Unemployment Statistics (LAUS)
+================================================================================
+
+Source: Bureau of Labor Statistics (BLS)
+Format: XLSX
+Records (raw): 45,096
+Records (MN monthly): 1,131
+Output: laus_county.csv
+
+Data model: County-level monthly labor force statistics
+Metrics: labor force, employment, unemployment, unemployment rate
+Methodology: Model-based estimates using CPS, CES, and UI claims data
+Join key: County FIPS code
+Period fields: period_start_date, period_end_date, grain='monthly'
+Coverage window (MN): 2024-11-01 to 2025-11-30
+
+
+================================================================================
+13. Metro Transit Monthly Ridership
+================================================================================
+
+Source: Metro Transit (Minneapolis-St. Paul)
+Format: XLSX
+Worksheets: Read Me, Master, UPT, VRM, VRH, VOMS, UPT Estimates, VRM Estimates, Calendar Year UPT, Calendar Year VRM, Mozart Reports
+  Read Me: 91 rows x 1 cols
+  Master: 2340 rows x 27 cols
+  UPT: 2352 rows x 298 cols
+  VRM: 2352 rows x 298 cols
+  VRH: 2352 rows x 298 cols
+  VOMS: 2346 rows x 298 cols
+  UPT Estimates: 634 rows x 8 cols
+  VRM Estimates: 634 rows x 8 cols
+  Calendar Year UPT: 2346 rows x 34 cols
+  Calendar Year VRM: 2346 rows x 34 cols
+  Mozart Reports: 1 rows x 2 cols
+Output: transit_ridership.csv
+
+Data model: Monthly ridership totals by transit mode/route
+Purpose: Transit demand analysis and trend monitoring
+Temporal grain: monthly (period_start_date/period_end_date)
+Coverage window (Twin Cities UZA): 2002-01-01 to 2025-12-31
+Rows materialized: 2,963
+
+
+================================================================================
+14. Weather Daily Coverage Metadata
+================================================================================
+
+Source: NOAA GHCN Daily (MN station subset)
+Format: station CSV files
+Stations profiled: 2,675
+Coverage window: 1877-08-05 to 2026-02-19
+Purpose: temporal overlap alignment for cross-domain analytics and simulation windows
+
+
+================================================================================
+15. Transitland Census Geographic Dataset
+================================================================================
+
+Source: Interline Transitland
+Format: CSV + GeoJSONL (routes and stops)
+License: Transitland Terms - Non-Commercial Use Only (may include data sourced from ODbL-licensed feeds)
+Created: 2025-12-26T00:17:56Z
+Geography: ['US']
+Options: headways=True, departures=True
+
+Route dataset: 103 columns
+Stop dataset: 69 columns
+
+Route type distribution (sample):
+    Type 3: 872 routes
+    Type 711: 99 routes
+    Type 1: 28 routes
+    Type 2: 1 routes
+
+Data model (Routes): Route-oriented with agency metadata and headway calculations
+  - Headway periods: 7am-9am, 9am-4pm, 4pm-6pm, 6pm-7am
+  - Day categories: Monday-Friday, Saturday, Sunday
+  - Directional: dir0 (inbound) and dir1 (outbound)
+
+Data model (Stops): Stop-oriented with up to 5 agency/route combinations per stop
+  - Departure counts by day-of-week and direction
+  - Feed metadata for data freshness tracking
+
+
+================================================================================
+16. CDC BRFSS Microdata (2024)
+================================================================================
+
+Source: CDC Behavioral Risk Factor Surveillance System (BRFSS)
+Format: Fixed-width ASCII (ASC)
+File size: 944 MB
+Record length: 2061 characters per record
+
+Data model: Individual-level survey microdata (fixed-width columns)
+Survey: Telephone health survey of US adults (18+)
+Topics: health status, health behaviors, chronic conditions, access to care
+Spatial resolution: State and sub-state (metropolitan area)
+Methodology: Complex survey design with stratification and weighting
+Note: Requires BRFSS codebook for column position mapping
+
+
+================================================================================
+17. MN Geographic Database (OpenStreetMap)
+================================================================================
+
+Source: OpenStreetMap contributors
+Format: PBF (Protocolbuffer Binary Format)
+File size: 270 MB
+Coverage: State of Minnesota
+
+Data model: OSM data model (nodes, ways, relations with key-value tags)
+Content: Roads, buildings, land use, amenities, natural features, boundaries
+Spatial resolution: Variable (crowdsourced GPS/aerial imagery traces)
+Note: Requires osmium or osm2pgsql for extraction; not processed to SHP in this pipeline
+
+
+================================================================================
+Temporal Coverage Metadata
+================================================================================
+
+Conformed temporal metadata generated in output/dataset_asof.csv.
+
+Datasets:
+  - GTFS: 2026-02-14 to 2026-04-03 (as_of=2026-02-21, source_version=1770826119)
+  - LAUS: 2024-11-01 to 2025-11-30 (as_of=2026-02-21, source_version=laucntycur14)
+  - transit_ridership: 2002-01-01 to 2025-12-31 (as_of=2026-02-21, source_version=UPT)
+  - weather_daily: 1877-08-05 to 2026-02-19 (as_of=2026-02-21, source_version=mn_ghcn_daily (2675 stations))
+
+Intersection (GTFS, weather_daily, LAUS, transit_ridership): NONE (latest start 2026-02-14 > earliest end 2025-11-30)
+
+
+
+================================================================================
+OUTPUT FILE INVENTORY
+================================================================================
+
+Directory: c:\Users\James\Downloads\enterprise-data-solution\output
+
+  analytics_report.txt (32 KB)
+  data_modeling_report.txt (26 KB)
+  dataset_asof.csv (0 KB)
+  gtfs_service_dates.csv (9 KB)
+  gtfs_stop_events.csv (1,216,063 KB)
+  laus_county.csv (98 KB)
+  metro_major_roads.cpg (0 KB)
+  metro_major_roads.dbf (278,758 KB)
+  metro_major_roads.prj (0 KB)
+  metro_major_roads.shp (9,057 KB)
+  metro_major_roads.shx (435 KB)
+  metro_transit_stops.cpg (0 KB)
+  metro_transit_stops.dbf (4,291 KB)
+  metro_transit_stops.prj (0 KB)
+  metro_transit_stops.shp (234 KB)
+  metro_transit_stops.shx (67 KB)
+  mn_counties.cpg (0 KB)
+  mn_counties.dbf (115 KB)
+  mn_counties.prj (0 KB)
+  mn_counties.shp (2,973 KB)
+  mn_counties.shx (1 KB)
+  mn_health_indicators.cpg (0 KB)
+  mn_health_indicators.dbf (515 KB)
+  mn_health_indicators.prj (0 KB)
+  mn_health_indicators.shp (41 KB)
+  mn_health_indicators.shx (12 KB)
+  mn_medians.cpg (0 KB)
+  mn_medians.dbf (8,957 KB)
+  mn_medians.prj (0 KB)
+  mn_medians.shp (7,754 KB)
+  mn_medians.shx (174 KB)
+  mn_roundabouts.cpg (0 KB)
+  mn_roundabouts.dbf (525 KB)
+  mn_roundabouts.prj (0 KB)
+  mn_roundabouts.shp (16 KB)
+  mn_roundabouts.shx (5 KB)
+  mn_smart_location.cpg (0 KB)
+  mn_smart_location.dbf (3,385 KB)
+  mn_smart_location.prj (0 KB)
+  mn_smart_location.shp (21,007 KB)
+  mn_smart_location.shx (32 KB)
+  temporal_gap_analysis_report.md (10 KB)
+  transit_ridership.csv (280 KB)
+
+================================================================================
+DATA MODELING PROCEDURES SUMMARY
+================================================================================
+
+1. GEOGRAPHIC STANDARDIZATION
+   - All spatial data reprojected to EPSG:26915 (NAD83 / UTM Zone 15N)
+   - This ensures consistent distance/area calculations across all layers
+   - Minnesota-specific filtering applied (STATEFP = '27')
+
+2. ADMINISTRATIVE BOUNDARY EXTRACTION
+   - US TIGER county boundaries filtered to 87 MN counties
+   - 10 Twin Cities metro counties flagged for metro-area analysis
+   - Area computed in sq km from projected geometries
+
+3. HEALTH DATA SPATIALIZATION
+   - CDC PLACES CSV with POINT() text converted to point geometry
+   - Tract-level centroids enable spatial joins to county polygons
+   - Crude prevalence rates for 40+ health indicators preserved
+
+4. TRANSPORTATION NETWORK MODELING
+   - Road centerlines classified by functional class (CARTOCLASS)
+   - GAC standard attributes include address ranges, speed limits, one-way
+   - GTFS stop events materialized with resolved service_date and HH>=24 normalization
+   - Stop points converted from WGS84 lat/lon to UTM point features
+
+5. BUILT ENVIRONMENT INDEXING
+   - EPA SLD 182 variables at block group level
+   - Key D-variables (Density, Diversity, Design, Distance, Destination) extracted
+   - National Walkability Index included as composite measure
+
+6. SOCIOECONOMIC DATA INTEGRATION
+   - Income distribution from ACS 5-year estimates (2024)
+   - County Health Rankings with health outcomes and factor rankings
+   - HUD Fair Market Rents for housing cost analysis
+   - BLS unemployment statistics for economic health
+   - All joinable to spatial layers via FIPS codes
+
+7. TRANSIT ANALYSIS FRAMEWORK
+   - GTFS feed provides operational transit schedules and stop-level event facts
+   - Transitland provides national context with headway calculations
+   - Ridership data provides demand-side metrics
+   - Spatial transit access measurable via SLD D4 variables
+
+================================================================================
+PROCESSING LOG
+================================================================================
+
+[12:47:42] ============================================================
+[12:47:42] Enterprise Data Solution - Processing Pipeline
+[12:47:42] ============================================================
+[12:47:42] Processing TIGER County Boundaries...
+[12:47:44]   Loaded 3235 US counties, CRS: EPSG:4269
+[12:47:44]   Filtered to 87 Minnesota counties
+[12:47:44]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\mn_counties.shp
+[12:47:44] Processing Road Centerlines...
+[12:48:00]   Loaded 201495 road segments, CRS: EPSG:26915
+[12:48:00] ERROR in Road Centerlines: name 'date' is not defined
+[12:48:01] Processing Road Structures (GeoPackage)...
+[12:48:01]   Layer 'Roundabouts_in_Minnesota': 583 features, CRS: EPSG:26915
+[12:48:01]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\mn_roundabouts.shp
+[12:48:01]   Layer 'Medians_in_Minnesota': 22316 features, CRS: EPSG:26915
+[12:48:02]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\mn_medians.shp
+[12:48:02] Processing EPA Smart Location Database...
+[12:48:32]   Loaded 220739 census block groups, 182 variables
+[12:48:32]   Filtered to 4111 MN block groups
+[12:48:33]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\mn_smart_location.shp
+[12:48:34] Processing Metro Transit GTFS data...
+[12:48:35]   Stops: 8,565
+[12:48:35]   Routes: 123
+[12:48:35]   Trips: 35,037
+[12:48:35]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\metro_transit_stops.shp
+[12:48:35]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\gtfs_service_dates.csv (316 rows)
+[12:51:05]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\gtfs_stop_events.csv (15,712,669 fact rows from 1,677,484 stop_times rows)
+[12:51:05] Processing CDC PLACES health data...
+[12:51:07]   Loaded 83522 tract records, 88 columns
+[12:51:07]   Filtered to 1500 MN tracts
+[12:51:07]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\mn_health_indicators.shp
+[12:51:07] Processing Decennial Census data...
+[12:51:07]   DECENNIALCD1182020.P1: 52 records
+[12:51:07]   DECENNIALCD1192020.P1: 52 records
+[12:51:07]   DECENNIALDHC2020.P1: 52 records
+[12:51:07]   DECENNIALDHCAS2020.P1: 1 records
+[12:51:07]   DECENNIALDHCGU2020.P1: 1 records
+[12:51:07]   DECENNIALDHCMP2020.P1: 1 records
+[12:51:07]   DECENNIALDHCVI2020.P1: 1 records
+[12:51:07]   DECENNIALPL2020.P1: 52 records
+[12:51:07] Processing ACS Income Distribution data...
+[12:51:07]   Loaded 1 geographic areas
+[12:51:07] Processing County Health Rankings...
+[12:51:08]   Sheets: ['Introduction', 'Select Measure Data', 'Select Measure Sources & Years', 'Additional Measure Data', 'Addtl Measure Sources & Years', 'Health Groups']
+[12:51:24] Processing Census Population Estimates...
+[12:51:24]   Loaded: 3199 rows x 31 cols
+[12:51:24] Processing HUD Fair Market Rent...
+[12:51:32]   Loaded: 51899 rows x 18 cols
+[12:51:32] Processing Local Area Unemployment Data...
+[12:51:37]   Loaded: 45,096 rows x 9 cols
+[12:51:37]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\laus_county.csv (1,131 MN monthly rows)
+[12:51:37] Processing Metro Transit Ridership...
+[12:51:37]   Sheets: ['Read Me', 'Master', 'UPT', 'VRM', 'VRH', 'VOMS', 'UPT Estimates', 'VRM Estimates', 'Calendar Year UPT', 'Calendar Year VRM', 'Mozart Reports']
+[12:52:04]   Saved: c:\Users\James\Downloads\enterprise-data-solution\output\transit_ridership.csv (2,963 monthly rows)
+[12:52:05] Profiling weather daily coverage...
+[12:53:53] Processing Transitland Census Geographic Dataset...
+[12:53:53]   Routes CSV columns: 103, sampled 1000 rows
+[12:53:53]   Stops CSV columns: 69, sampled 1000 rows
+[12:53:53] Processing CDC BRFSS Microdata...
+[12:53:53] Processing MN Geographic Database (OSM)...
+[12:53:53]   Saved dataset coverage metadata: c:\Users\James\Downloads\enterprise-data-solution\output\dataset_asof.csv
+[12:53:53] Generating final report...
+
+================================================================================
+END OF REPORT
+================================================================================

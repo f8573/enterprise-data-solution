@@ -1,0 +1,5 @@
+dataset_name,as_of_date,coverage_start,coverage_end,source_version
+GTFS,2026-02-21,2026-02-14,2026-04-03,1770826119
+LAUS,2026-02-21,2024-11-01,2025-11-30,laucntycur14
+transit_ridership,2026-02-21,2002-01-01,2025-12-31,UPT
+weather_daily,2026-02-21,1877-08-05,2026-02-19,mn_ghcn_daily (2675 stations)
